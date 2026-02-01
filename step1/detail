@@ -1,0 +1,116 @@
+az login
+az account set --subscription "<SUBSCRIPTION_ID>"
+
+terraform/
+├── main.tf
+├── variables.tf
+├── outputs.tf
+└── providers.tf
+
+
+Virtual Network & Subnets:
+
+resource "azurerm_virtual_network" "vnet" {
+  name                = "vnet-aks"
+  address_space       = ["10.0.0.0/8"]
+  location            = azurerm_resource_group.rg.location
+  resource_group_name = azurerm_resource_group.rg.name
+}
+
+resource "azurerm_subnet" "aks" {
+  name                 = "snet-aks"
+  resource_group_name  = azurerm_resource_group.rg.name
+  virtual_network_name = azurerm_virtual_network.vnet.name
+  address_prefixes     = ["10.240.0.0/16"]
+}
+
+Azure Container Registry:
+
+resource "azurerm_container_registry" "acr" {
+  name                = "acrdemo${random_id.acr.hex}"
+  resource_group_name = azurerm_resource_group.rg.name
+  location            = azurerm_resource_group.rg.location
+  sku                 = "Standard"
+  admin_enabled       = false
+}
+
+resource "random_id" "acr" {
+  byte_length = 4
+}
+
+AKS Clusture:
+
+resource "azurerm_kubernetes_cluster" "aks" {
+  name                = var.aks_name
+  location            = azurerm_resource_group.rg.location
+  resource_group_name = azurerm_resource_group.rg.name
+  dns_prefix          = "aksdemo"
+
+  default_node_pool {
+    name           = "system"
+    node_count     = var.node_count
+    vm_size        = var.node_vm_size
+    vnet_subnet_id = azurerm_subnet.aks.id
+  }
+
+  identity {
+    type = "SystemAssigned"
+  }
+
+  network_profile {
+    network_plugin = "azure"
+  }
+}
+
+
+Additional Node Pool:
+
+resource "azurerm_kubernetes_cluster_node_pool" "userpool" {
+  name                  = "userpool"
+  kubernetes_cluster_id = azurerm_kubernetes_cluster.aks.id
+  vm_size               = "Standard_DS3_v2"
+  node_count            = 2
+  mode                  = "User"
+}
+
+AKS → ACR Role Assignment:
+
+resource "azurerm_role_assignment" "aks_acr_pull" {
+  principal_id         = azurerm_kubernetes_cluster.aks.kubelet_identity[0].object_id
+  role_definition_name = "AcrPull"
+  scope                = azurerm_container_registry.acr.id
+}
+
+Kubernetes Provider (for StorageClass):
+
+provider "kubernetes" {
+  host                   = azurerm_kubernetes_cluster.aks.kube_config[0].host
+  client_certificate     = base64decode(azurerm_kubernetes_cluster.aks.kube_config[0].client_certificate)
+  client_key             = base64decode(azurerm_kubernetes_cluster.aks.kube_config[0].client_key)
+  cluster_ca_certificate = base64decode(azurerm_kubernetes_cluster.aks.kube_config[0].cluster_ca_certificate)
+}
+
+Storage Class for Persistent Volumes:
+
+resource "kubernetes_storage_class" "azure_disk" {
+  metadata {
+    name = "azure-disk-sc"
+  }
+
+  provisioner = "disk.csi.azure.com"
+
+  parameters = {
+    skuName = "Standard_LRS"
+  }
+
+  reclaim_policy      = "Retain"
+  volume_binding_mode = "WaitForFirstConsumer"
+}
+
+
+Deploy the Infrastructure:
+
+terraform init
+terraform validate
+terraform plan
+terraform apply
